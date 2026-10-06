@@ -132,9 +132,14 @@ if ($db !== null && $cacheable && !$nocache) {
 }
 
 enforce_endpoint_rate_limit($db, $base_url);
-$raw = fetch_url($oai_url);
+$raw = fetch_url($oai_url, $upstream_status);
 if ($raw === null) {
-    echo json_encode([
+    echo json_encode($upstream_status >= 500 ? [
+        'ok' => false,
+        'error' => "Upstream server error (HTTP {$upstream_status}) — the endpoint failed or timed out, try again",
+        'kind' => 'upstream-error',
+        'oai_url' => $oai_url,
+    ] : [
         'ok' => false,
         'error' => 'Connection failed — host unreachable or timed out',
         'kind' => 'unreachable',
@@ -213,8 +218,11 @@ function build_list_identifier_params(): array
 
 function fetch_oai_action(string $base_url, string $action, array $params): array
 {
-    $raw = fetch_url(build_oai_url($base_url, $params));
+    $raw = fetch_url(build_oai_url($base_url, $params), $status);
     if ($raw === null) {
+        if ($status >= 500) {
+            return ['ok' => false, 'error' => "Upstream server error (HTTP {$status}) — the endpoint failed or timed out, try again", 'kind' => 'upstream-error'];
+        }
         return ['ok' => false, 'error' => 'Connection failed — host unreachable or timed out', 'kind' => 'unreachable'];
     }
     return parse_oai_xml($raw, $action);

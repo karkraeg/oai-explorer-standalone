@@ -2,7 +2,7 @@
 /* global React, ReactDOM */
 const { useState, useMemo, useEffect, useRef, useCallback } = React;
 
-const APP_VERSION = "3.0.4";
+const APP_VERSION = "3.0.5";
 const LINE_HINT_KEY = "oai_seen_line_hint";
 const LAST_PREFIX_KEY = "oai_last_metadata_prefix";
 const THEME_KEY = "oai_theme";
@@ -759,6 +759,13 @@ function FaqScreen({ onBack }) {
 // ── Changelog ─────────────────────────────────────────────────────────────────
 function ChangelogScreen({ onBack }) {
   const entries = [
+    {
+      version: "3.0.5",
+      date: "2026-10-06",
+      changes: [
+        "Reported upstream HTTP 5xx responses as server errors instead of \"not an OAI-PMH endpoint\", and retried the first harvest request with backoff.",
+      ],
+    },
     {
       version: "3.0.4",
       date: "2026-07-13",

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 define('OAI_NS', 'http://www.openarchives.org/OAI/2.0/');
 define('DC_NS', 'http://purl.org/dc/elements/1.1/');
-define('APP_VERSION', '3.0.4');
+define('APP_VERSION', '3.0.5');
 
 function load_env_file(string $path): void
 {
@@ -307,8 +307,9 @@ function build_oai_url(string $base_url, array $params): string
     return $base_url . '?' . http_build_query($params);
 }
 
-function fetch_url(string $url): ?string
+function fetch_url(string $url, ?int &$status = null): ?string
 {
+    $status = 0;
     if (!function_exists('curl_init')) return null;
 
     $deadline = microtime(true) + FETCH_TIMEOUT;
@@ -346,14 +347,19 @@ function fetch_url(string $url): ?string
         $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $redirect_url = (string)curl_getinfo($ch, CURLINFO_REDIRECT_URL);
 
-        if ($ok === false) return null;
+        if ($ok === false) {
+            $status = 0;
+            return null;
+        }
         if ($status >= 300 && $status < 400 && $redirect_url !== '') {
             $url = $redirect_url;
             continue;
         }
+        if ($status >= 500 && !str_starts_with(ltrim($body), '<')) return null;
         return $body !== '' ? $body : null;
     }
 
+    $status = 0;
     return null;
 }
 
@@ -810,8 +816,21 @@ function process_harvest_job(PDO $db, array $job): void
             }
         }
 
-        $raw = fetch_url(build_oai_url($base_url, $params));
-        if ($raw === null) throw new RuntimeException('Connection failed during harvest');
+        $url = build_oai_url($base_url, $params);
+        $raw = fetch_url($url, $status);
+        if ($raw === null && !$token) {
+            foreach ([2, 5, 10] as $delay) {
+                if ($status !== 0 && $status < 500) break;
+                sleep($delay);
+                $raw = fetch_url($url, $status);
+                if ($raw !== null) break;
+            }
+        }
+        if ($raw === null) {
+            throw new RuntimeException($status >= 500
+                ? "Upstream server error (HTTP {$status}) during harvest"
+                : 'Connection failed during harvest');
+        }
 
         $parsed = parse_oai_xml($raw, 'listIdentifiers');
         if (!$parsed['ok']) {
