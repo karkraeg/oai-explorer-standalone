@@ -2,7 +2,7 @@
 /* global React, ReactDOM */
 const { useState, useMemo, useEffect, useRef, useCallback } = React;
 
-const APP_VERSION = "3.0.5";
+const APP_VERSION = "3.1.0";
 const LINE_HINT_KEY = "oai_seen_line_hint";
 const LAST_PREFIX_KEY = "oai_last_metadata_prefix";
 const THEME_KEY = "oai_theme";
@@ -65,6 +65,10 @@ function buildExplorerUrl({ url, metadataPrefix, set, from, until, identifier })
   if (until)          sp.set("until", until);
   if (identifier)     sp.set("identifier", identifier);
   return `${location.origin}${location.pathname}?${sp}`;
+}
+
+function formatCachedAt(ts) {
+  return new Date(ts * 1000).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
 }
 
 function xmlDownloadName(identifier, prefix) {
@@ -242,6 +246,7 @@ function App() {
               repo.initToken = idRes.data.resumptionToken ?? null;
               repo.initLoaded = true;
               repo.initNoRecordsMatch = false;
+              repo.initStaleAt = idRes.stale ? idRes.cachedAt : null;
             } else if (idRes.oai_error === "noRecordsMatch") {
               repo.initRecords = [];
               repo.initTotal = null;
@@ -312,7 +317,7 @@ function App() {
       if (filters.from)  initParams.from  = filters.from;
       if (filters.until) initParams.until = filters.until;
 
-      let initRecords = [], initTotal = null, initToken = null, initLoaded = false, initNoRecordsMatch = false;
+      let initRecords = [], initTotal = null, initToken = null, initLoaded = false, initNoRecordsMatch = false, initStaleAt = null;
       try {
         const idRes = await fetchApi("listIdentifiers", baseUrl, initParams);
         if (idRes.ok) {
@@ -320,6 +325,7 @@ function App() {
           initTotal   = idRes.data.total ?? null;
           initToken   = idRes.data.resumptionToken ?? null;
           initLoaded  = true;
+          initStaleAt = idRes.stale ? idRes.cachedAt : null;
         } else if (idRes.oai_error === "noRecordsMatch") {
           initLoaded = true;
           initNoRecordsMatch = true;
@@ -332,7 +338,7 @@ function App() {
         formats:  fmts,
         sets:     setsRes.ok ? (setsRes.data.sets || []) : [],
         setsTruncated: setsRes.ok && setsRes.data.truncated,
-        initPrefix, initRecords, initTotal, initToken, initLoaded, initNoRecordsMatch,
+        initPrefix, initRecords, initTotal, initToken, initLoaded, initNoRecordsMatch, initStaleAt,
       });
       saveRecentEndpoint(baseUrl);
       setScreen("explore");
@@ -760,6 +766,14 @@ function FaqScreen({ onBack }) {
 function ChangelogScreen({ onBack }) {
   const entries = [
     {
+      version: "3.1.0",
+      date: "2026-10-08",
+      changes: [
+        "When an endpoint fails or times out, repository info and the first identifier page now fall back to the last successful response instead of an error, marked as a cached copy. Records are still always fetched live.",
+        "Skipped the full background harvest for very large repositories (more than 100,000 identifiers by default, HARVEST_MAX_FULL_TOTAL).",
+      ],
+    },
+    {
       version: "3.0.5",
       date: "2026-10-06",
       changes: [
@@ -1125,7 +1139,7 @@ function StartScreen({ onSubmit }) {
 // ── Screen 2 — Explore ────────────────────────────────────────────────────────
 function ExploreScreen({ url, repoData, prefilledFilters, onOpenRecord, onUrlChange }) {
   const { identify, formats, sets: initialSets, setsCount, setsTruncated,
-          initPrefix, initRecords, initTotal, initToken, initLoaded, initNoRecordsMatch } = repoData;
+          initPrefix, initRecords, initTotal, initToken, initLoaded, initNoRecordsMatch, initStaleAt } = repoData;
 
   const defaultPrefix = prefilledFilters.metadataPrefix || loadLastMetadataPrefix(url) || initPrefix || "oai_dc";
   const defaultSet    = prefilledFilters.set ?? "";
@@ -1146,6 +1160,7 @@ function ExploreScreen({ url, repoData, prefilledFilters, onOpenRecord, onUrlCha
   const [pageIndex,        setPageIndex]        = useState(0);
   const [loaded,           setLoaded]           = useState(initLoaded  || false);
   const [noRecordsMatch,   setNoRecordsMatch]   = useState(initNoRecordsMatch || false);
+  const [staleAt,          setStaleAt]          = useState(initStaleAt ?? null);
   const [loading,          setLoading]          = useState(false);
   const [loadError,        setLoadError]        = useState(null);
   const [idQuery,          setIdQuery]          = useState("");
@@ -1175,6 +1190,7 @@ function ExploreScreen({ url, repoData, prefilledFilters, onOpenRecord, onUrlCha
     setLoaded(false);
     setLoadError(null);
     setNoRecordsMatch(false);
+    if (!token) setStaleAt(null);
     try {
       const extra = token ? { resumptionToken: token } : { prefix: pfx };
       if (!token) {
@@ -1191,6 +1207,7 @@ function ExploreScreen({ url, repoData, prefilledFilters, onOpenRecord, onUrlCha
         setPageIndex(history.length);
         setLoaded(true);
         if (!token) {
+          setStaleAt(res.stale ? res.cachedAt : null);
           const explorerUrl = buildExplorerUrl({ url, metadataPrefix: pfx, set, from: fromDate, until: untilDate });
           onUrlChange?.(explorerUrl);
         }
@@ -1445,6 +1462,14 @@ function ExploreScreen({ url, repoData, prefilledFilters, onOpenRecord, onUrlCha
                     <span className="results-sep">·</span>
                     <span className="results-meta">prefix={prefix}</span>
                     {setSpec && (<><span className="results-sep">·</span><span className="results-meta">set={setSpec}</span></>)}
+                    {staleAt && (
+                      <>
+                        <span className="results-sep">·</span>
+                        <span className="results-meta results-stale" title="The endpoint returned an error, so the last successful response is shown.">
+                          endpoint error, cached copy from {formatCachedAt(staleAt)}
+                        </span>
+                      </>
+                    )}
                   </>
                 ) : loading ? (
                   "Loading identifiers…"

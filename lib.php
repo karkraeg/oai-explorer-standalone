@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 define('OAI_NS', 'http://www.openarchives.org/OAI/2.0/');
 define('DC_NS', 'http://purl.org/dc/elements/1.1/');
-define('APP_VERSION', '3.0.5');
+define('APP_VERSION', '3.1.0');
 
 function load_env_file(string $path): void
 {
@@ -60,6 +60,7 @@ function app_bootstrap(): void
         define('HARVEST_DELAY_MS', env_int('HARVEST_DELAY_MS', 1000, 0, 60000));
         define('HARVEST_PAGE_SIZE', env_int('HARVEST_PAGE_SIZE', 100, 10, 1000));
         define('HARVEST_MAX_SCOPE_ENTRIES', env_int('HARVEST_MAX_SCOPE_ENTRIES', 1000000, 100, 50000000));
+        define('HARVEST_MAX_FULL_TOTAL', env_int('HARVEST_MAX_FULL_TOTAL', 100000, 0, 50000000));
         define('HARVEST_MAX_INACTIVE_DAYS', env_int('HARVEST_MAX_INACTIVE_DAYS', 90, 1, 3650));
     }
 }
@@ -224,13 +225,21 @@ function ensure_sqlite_column(PDO $db, string $table, string $column, string $de
 
 function get_cached(PDO $db, string $key): ?string
 {
+    $row = get_cached_row($db, $key);
+    if ($row && (time() - $row['fetched_at']) < CACHE_TTL) {
+        return $row['response'];
+    }
+    return null;
+}
+
+// Returns the last stored response regardless of CACHE_TTL (for upstream-error fallback).
+function get_cached_row(PDO $db, string $key): ?array
+{
     $stmt = $db->prepare('SELECT response, fetched_at FROM response_cache WHERE cache_key = ?');
     $stmt->execute([$key]);
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
-    if ($row && (time() - (int)$row['fetched_at']) < CACHE_TTL) {
-        return (string)$row['response'];
-    }
-    return null;
+    if (!$row) return null;
+    return ['response' => (string)$row['response'], 'fetched_at' => (int)$row['fetched_at']];
 }
 
 function store_cache(PDO $db, string $key, string $data): void
@@ -628,6 +637,9 @@ function enqueue_after_list_identifiers(PDO $db, string $base_url, string $prefi
     if (!$scope) return;
 
     if (($scope['status'] ?? '') !== 'complete') {
+        // Very large repositories are never fully harvested; their pages are served live or from the page cache.
+        $total = $scope['expected_total'] ?? null;
+        if ($total !== null && HARVEST_MAX_FULL_TOTAL > 0 && (int)$total > HARVEST_MAX_FULL_TOTAL) return;
         enqueue_harvest($db, $scope_id, 'full');
         return;
     }
@@ -676,26 +688,52 @@ function identifier_page_cache_key(string $key): string
 function cache_and_slice_identifier_page(PDO $db, string $cache_key, array $data): array
 {
     $identifiers = $data['identifiers'] ?? [];
-    if (!is_array($identifiers) || (count($identifiers) <= HARVEST_PAGE_SIZE && empty($data['resumptionToken']))) {
-        return $data;
-    }
+    if (!is_array($identifiers)) return $data;
 
     $payload = [
         'identifiers' => $identifiers,
         'total' => $data['total'] ?? null,
         'remoteToken' => $data['resumptionToken'] ?? null,
     ];
+    // Single-page results are stored too, so they can be served as a stale fallback on upstream errors.
     store_cache($db, identifier_page_cache_key($cache_key), json_encode($payload, JSON_UNESCAPED_SLASHES));
+    if (count($identifiers) <= HARVEST_PAGE_SIZE && empty($data['resumptionToken'])) {
+        return $data;
+    }
     return slice_cached_identifier_page($payload, $cache_key, 0);
 }
 
-function cached_identifier_page(PDO $db, string $cache_key, int $offset): ?array
+function cached_identifier_page(PDO $db, string $cache_key, int $offset, bool $allow_stale = false): ?array
 {
-    $json = get_cached($db, identifier_page_cache_key($cache_key));
-    if ($json === null) return null;
-    $payload = json_decode($json, true);
+    $row = get_cached_row($db, identifier_page_cache_key($cache_key));
+    if ($row === null) return null;
+    $stale = (time() - $row['fetched_at']) >= CACHE_TTL;
+    if ($stale && !$allow_stale) return null;
+    $payload = json_decode($row['response'], true);
     if (!is_array($payload)) return null;
     return slice_cached_identifier_page($payload, $cache_key, $offset);
+}
+
+// Last successful response for a request whose upstream fetch failed, marked with stale/cachedAt.
+// Never used for getRecord: records are always fetched live.
+function stale_fallback_response(PDO $db, string $action, string $cache_key): ?array
+{
+    if ($action === 'getRecord') return null;
+    if ($action === 'listIdentifiers') {
+        $row = get_cached_row($db, identifier_page_cache_key($cache_key));
+        $payload = $row ? json_decode($row['response'], true) : null;
+        if (!is_array($payload)) return null;
+        $page = slice_cached_identifier_page($payload, $cache_key, 0);
+        $page['cacheMode'] = 'stale';
+        $out = ['ok' => true, 'data' => $page];
+    } else {
+        $row = get_cached_row($db, $cache_key);
+        $out = $row ? json_decode($row['response'], true) : null;
+        if (!is_array($out) || empty($out['ok'])) return null;
+    }
+    $out['stale'] = true;
+    $out['cachedAt'] = $row['fetched_at'];
+    return $out;
 }
 
 function slice_cached_identifier_page(array $payload, string $cache_key, int $offset): array

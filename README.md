@@ -108,6 +108,7 @@ CACHE_TTL=7200
 OAI_USER_AGENT=OAI-PMH-Explorer/3.0.2
 HARVEST_DELAY_MS=1000
 HARVEST_MAX_SCOPE_ENTRIES=1000000
+HARVEST_MAX_FULL_TOTAL=100000
 ```
 
 Bedeutung:
@@ -119,6 +120,7 @@ Bedeutung:
 - `DATABASE_URL`: optionaler PDO-DSN; leer nutzt SQLite in `cache.sqlite`
 - `HARVEST_DELAY_MS`: Pause zwischen Harvest-Seiten
 - `HARVEST_MAX_SCOPE_ENTRIES`: Maximalzahl Identifier pro Harvest-Scope
+- `HARVEST_MAX_FULL_TOTAL`: kein Full-Harvest, wenn `completeListSize` darueber liegt (`0` = keine Grenze)
 - `HARVEST_MAX_INACTIVE_DAYS`: inaktive Scopes werden geloescht
 
 ## Projektstruktur
@@ -185,6 +187,7 @@ Nur gesetzte Filter werden ins Kommando uebernommen.
 - Bei nicht-OAI/XML-Antworten liefert die API `kind: "not-oai"`.
 - `ListSets` kann serverseitig abgeschnitten sein; das wird als `truncated` zurueckgegeben.
 - Repository-Summaries bleiben dauerhaft gespeichert; nach `CACHE_TTL` werden sie beim Wiederbesuch im Hintergrund aktualisiert.
+- Liefert ein Endpoint einen Fehler (HTTP 5xx, Timeout, kein XML), antwortet die API fuer Identify, ListMetadataFormats, ListSets und die erste ListIdentifiers-Seite mit der letzten erfolgreichen Antwort (`stale: true`, `cachedAt`). `GetRecord` wird nie gecacht.
 - `resumptionToken`-Werte koennen serverseitig ablaufen; dann muss die Identifier-Liste ab Seite 1 neu geladen werden.
 
 ## Deployment (einfach)

@@ -1358,6 +1358,9 @@ input[type="date"].select {
   font-family: var(--font-mono);
   font-size: 11.5px;
 }
+.results-stale {
+  color: var(--error-text);
+}
 .results-actions {
   display: flex;
   gap: 4px;

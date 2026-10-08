@@ -65,7 +65,8 @@ if ($action === 'refreshSummary') {
 if ($action === 'listIdentifiers' && $db !== null) {
     $page_token = parse_identifier_page_token((string)($_GET['resumptionToken'] ?? ''));
     if ($page_token) {
-        $page = cached_identifier_page($db, $page_token['cache_key'], $page_token['offset']);
+        // Allow stale pages: the first page may itself have been served as a stale fallback.
+        $page = cached_identifier_page($db, $page_token['cache_key'], $page_token['offset'], true);
         if ($page !== null) {
             echo json_encode(['ok' => true, 'data' => $page]);
             exit;
@@ -133,6 +134,19 @@ if ($db !== null && $cacheable && !$nocache) {
 
 enforce_endpoint_rate_limit($db, $base_url);
 $raw = fetch_url($oai_url, $upstream_status);
+$parsed = $raw === null ? null : parse_oai_xml($raw, $action);
+
+// Upstream failed (not an OAI protocol error like noRecordsMatch): serve the last good response instead.
+if (($parsed === null || (!$parsed['ok'] && empty($parsed['oai_error']))) && $db !== null && !$nocache && empty($_GET['resumptionToken'])) {
+    try {
+        $stale = stale_fallback_response($db, $action, $cache_key);
+        if ($stale !== null) {
+            echo json_encode($stale);
+            exit;
+        }
+    } catch (Throwable $e) {}
+}
+
 if ($raw === null) {
     echo json_encode($upstream_status >= 500 ? [
         'ok' => false,
@@ -148,7 +162,6 @@ if ($raw === null) {
     exit;
 }
 
-$parsed = parse_oai_xml($raw, $action);
 if (!$parsed['ok']) {
     $parsed['oai_url'] = $oai_url;
     echo json_encode($parsed);
